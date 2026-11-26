@@ -5,6 +5,8 @@ import type {
   EmergencyContactRelation,
   Employee,
   EmployeeList,
+  EmployeeNote,
+  EmployeeNoteList,
   Office,
   Schedule,
   Department,
@@ -53,6 +55,12 @@ export type EmergencyContactInput = {
   phone: string;
   relation?: EmergencyContactRelation | null;
   relationOther?: string | null;
+};
+
+export type EmployeeNoteInput = {
+  title?: string | null;
+  description: string;
+  noteDate?: string;
 };
 
 export const employeeApi = {
@@ -129,5 +137,13 @@ export const employeeApi = {
   deleteEmergencyContact: (employeeId: string, contactId: string) =>
     apiFetch<{ id: string; deleted: boolean }>(`/admin/employees/${employeeId}/emergency-contacts/${contactId}`, {
       method: "DELETE"
-    })
+    }),
+  listNotes: (employeeId: string, page = 1, pageSize = 10) =>
+    apiFetch<EmployeeNoteList>(`/admin/employees/${employeeId}/notes?page=${page}&pageSize=${pageSize}`),
+  createNote: (employeeId: string, input: EmployeeNoteInput) =>
+    apiFetch<EmployeeNote>(`/admin/employees/${employeeId}/notes`, { method: "POST", body: JSON.stringify(input) }),
+  updateNote: (employeeId: string, noteId: string, input: Partial<EmployeeNoteInput>) =>
+    apiFetch<EmployeeNote>(`/admin/employees/${employeeId}/notes/${noteId}`, { method: "PATCH", body: JSON.stringify(input) }),
+  deleteNote: (employeeId: string, noteId: string) =>
+    apiFetch<{ id: string; deleted: boolean }>(`/admin/employees/${employeeId}/notes/${noteId}`, { method: "DELETE" })
 };

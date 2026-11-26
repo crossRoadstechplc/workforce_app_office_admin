@@ -82,3 +82,19 @@ export type Employee = {
 };
 export type PageMeta = { page:number; pageSize:number; total:number; totalPages:number };
 export type EmployeeList = { items:Employee[]; meta:PageMeta };
+
+/** Private note: only the admin who wrote it can see it. `noteDate` is YYYY-MM-DD. */
+export type EmployeeNote = {
+  id: string;
+  employeeId: string;
+  noteDate: string;
+  title: string | null;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type EmployeeNoteList = {
+  items: EmployeeNote[];
+  meta: { page: number; pageSize: number; total: number; totalPages: number };
+};
