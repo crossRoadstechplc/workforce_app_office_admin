@@ -1,6 +1,7 @@
 import { employeeName, formatDate, formatDateRange } from "@/lib/utils/format";
 import { bandFromTotal, isSystemScore, type Evaluation } from "@/types/performance";
 import type { jsPDF as JsPdfType } from "jspdf";
+import { safeFilenamePart, triggerDownload } from "@/lib/pdf/pdf-kit";
 
 const MARGIN = 14;
 const PAGE_W = 210;
@@ -19,13 +20,6 @@ function scoreLabel(score: number | null | undefined) {
     5: "Outstanding"
   };
   return labels[score] ? `${score} ${labels[score]}` : String(score);
-}
-
-function safeFilenamePart(value: string) {
-  return value
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "")
-    .replace(/\s+/g, "_")
-    .slice(0, 80);
 }
 
 export function evaluationPdfFilename(ev: Evaluation) {
@@ -271,15 +265,6 @@ export async function buildEvaluationPdf(ev: Evaluation): Promise<Blob> {
   });
 
   return doc.output("blob");
-}
-
-function triggerDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 export async function downloadEvaluationPdf(ev: Evaluation) {

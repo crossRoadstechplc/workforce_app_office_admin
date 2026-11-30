@@ -31,7 +31,7 @@ import { EmployeeNotesPanel } from "@/components/employees/employee-notes-panel"
 
 const PAGE_SIZE = 10;
 
-type EmployeePanel = "leave" | "attendance" | "worksheets" | "assets" | "notes";
+type EmployeePanel = "leave" | "attendance" | "worksheets" | "assets" | "notes" | "reports";
 
 function monthRange(year: number, month: number) {
   const mm = String(month).padStart(2, "0");
@@ -42,7 +42,16 @@ function monthRange(year: number, month: number) {
   };
 }
 
-export function EmployeeOpsHistory({ employeeId, leave }: { employeeId: string; leave: ReactNode }) {
+export function EmployeeOpsHistory({
+  employeeId,
+  leave,
+  reports
+}: {
+  employeeId: string;
+  leave: ReactNode;
+  /** Report history panel (rendered only while open). */
+  reports?: ReactNode;
+}) {
   const [openPanel, setOpenPanel] = useState<EmployeePanel | null>("leave");
   const [month, setMonth] = useState(defaultOpsMonth);
   const [allTime, setAllTime] = useState(false);
@@ -97,6 +106,11 @@ export function EmployeeOpsHistory({ employeeId, leave }: { employeeId: string; 
       <CollapsibleGadget title="Private notes" open={openPanel === "notes"} onToggle={() => toggle("notes")}>
         <EmployeeNotesPanel employeeId={employeeId} />
       </CollapsibleGadget>
+      {reports ? (
+        <CollapsibleGadget title="Reports" open={openPanel === "reports"} onToggle={() => toggle("reports")}>
+          {reports}
+        </CollapsibleGadget>
+      ) : null}
     </div>
   );
 }

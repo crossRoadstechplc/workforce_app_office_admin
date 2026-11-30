@@ -1,7 +1,7 @@
 "use client";
 import { use, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Pencil, UserX } from "lucide-react";
+import { FileText, KeyRound, Pencil, UserX } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { employeeApi } from "@/features/employees/employee-api";
@@ -22,6 +22,8 @@ import { formatBirthMonthDay } from "@/lib/birth-date";
 import { AnnualLeaveSummary } from "@/components/leave/annual-leave-summary";
 import { EmployeeOpsHistory } from "@/components/employees/employee-ops-history";
 import { EmergencyContactsPanel } from "@/components/employees/emergency-contacts-panel";
+import { EmployeeReportDialog } from "@/components/employee-reports/employee-report-dialog";
+import { EmployeeReportsPanel } from "@/components/employee-reports/employee-reports-panel";
 
 export default function EmployeeDetailPage({ params }: { params: Promise<{ employeeId: string }> }) {
   return (
@@ -41,6 +43,7 @@ function EmployeeDetailInner({ params }: { params: Promise<{ employeeId: string 
   });
   const [action, setAction] = useState<"status" | "password" | null>(null);
   const [editOpen, setEditOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const statusMut = useMutation({
     mutationFn: (reason: string) => employeeApi.changeStatus(employeeId, { employeeStatus: q.data?.status === "ACTIVE" ? "INACTIVE" : "ACTIVE", reason }),
@@ -93,13 +96,17 @@ function EmployeeDetailInner({ params }: { params: Promise<{ employeeId: string 
             </p>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2 sm:justify-end">
           <Button variant="outline" onClick={() => setEditOpen(true)}>
             <Pencil className="size-4" />
             Edit
           </Button>
           <Button variant="outline" asChild>
             <Link href={`/performance?employeeId=${e.id}`}>Evaluations</Link>
+          </Button>
+          <Button variant="outline" onClick={() => setReportOpen(true)}>
+            <FileText className="size-4" />
+            Report
           </Button>
           <Button
             variant="outline"
@@ -167,6 +174,7 @@ function EmployeeDetailInner({ params }: { params: Promise<{ employeeId: string 
       </div>
       <EmployeeOpsHistory
         employeeId={employeeId}
+        reports={<EmployeeReportsPanel employee={e} />}
         leave={
           <>
             {leaveBalance.isLoading ? <Skeleton className="h-40" /> : <AnnualLeaveSummary balance={leaveBalance.data} />}
@@ -186,6 +194,7 @@ function EmployeeDetailInner({ params }: { params: Promise<{ employeeId: string 
         }
       />
       <EmployeeFormDialog open={editOpen} onOpenChange={setEditOpen} employee={e} />
+      <EmployeeReportDialog employee={e} open={reportOpen} onOpenChange={setReportOpen} />
       <Dialog open={!!action} onOpenChange={(v) => !v && setAction(null)}>
         <DialogContent>
           <DialogTitle>

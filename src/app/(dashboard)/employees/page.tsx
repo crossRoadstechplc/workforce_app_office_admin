@@ -1,8 +1,8 @@
 "use client";
 
-import { useDeferredValue, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Search } from "lucide-react";
+import { FileText, Loader2, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { employeeApi } from "@/features/employees/employee-api";
 import { inviteApi, type InviteRecord } from "@/features/invites/invite-api";
@@ -10,7 +10,8 @@ import { PageHeader } from "@/components/layout/page-header";
 import { CreateEmployeeDialog } from "@/components/employees/create-employee-dialog";
 import { EmployeeFormDialog } from "@/components/employees/employee-form-dialog";
 import { EditEmployeeInviteDialog } from "@/components/invites/edit-employee-invite-dialog";
-import { EmployeeTable } from "@/components/employees/employee-table";
+import { EmployeeTable, type EmployeeTableSelection } from "@/components/employees/employee-table";
+import { BulkEmployeeReportDialog, type BulkReportEmployee } from "@/components/employee-reports/bulk-employee-report-dialog";
 import { OfficeFilter } from "@/components/ops/office-filter";
 import { Card } from "@/components/ui/card";
 import { FilterBar } from "@/components/ui/filter-bar";
@@ -43,6 +44,47 @@ function EmployeesPageInner() {
   const [editOpen, setEditOpen] = useState(false);
   const [editingInvite, setEditingInvite] = useState<InviteRecord | null>(null);
   const deferred = useDeferredValue(search);
+  const [selected, setSelected] = useState<Map<string, BulkReportEmployee>>(() => new Map());
+  const [selectingAll, setSelectingAll] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+
+  const toBulk = (e: Employee): BulkReportEmployee => ({ id: e.id, name: `${e.firstName} ${e.lastName}`, code: e.employeeCode });
+  const updateSelected = (fn: (next: Map<string, BulkReportEmployee>) => void) =>
+    setSelected((current) => {
+      const next = new Map(current);
+      fn(next);
+      return next;
+    });
+  const selection: EmployeeTableSelection = useMemo(
+    () => ({
+      isSelected: (id) => selected.has(id),
+      onToggle: (e, checked) => updateSelected((m) => (checked ? m.set(e.id, toBulk(e)) : m.delete(e.id))),
+      onTogglePage: (rows, checked) => updateSelected((m) => rows.forEach((e) => (checked ? m.set(e.id, toBulk(e)) : m.delete(e.id))))
+    }),
+    [selected]
+  );
+
+  /** Adds every employee matching the current filters (all pages) to the selection. */
+  const selectAllMatching = async () => {
+    setSelectingAll(true);
+    try {
+      const all: Employee[] = [];
+      for (let p = 1; ; p++) {
+        const params = new URLSearchParams({ page: String(p), pageSize: "100" });
+        if (deferred) params.set("search", deferred);
+        if (status) params.set("status", status);
+        if (officeId) params.set("officeId", officeId);
+        const res = (await employeeApi.list(params)) as { items: Employee[]; meta: { totalPages: number } };
+        all.push(...res.items);
+        if (p >= res.meta.totalPages || res.items.length === 0) break;
+      }
+      updateSelected((m) => all.forEach((e) => m.set(e.id, toBulk(e))));
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not load all employees");
+    } finally {
+      setSelectingAll(false);
+    }
+  };
 
   const query = useQuery({
     queryKey: ["employees", page, deferred, status, officeId],
@@ -187,7 +229,24 @@ function EmployeesPageInner() {
           </div>
         ) : data?.items.length ? (
           <>
+            {data.items.length > 0 && data.items.every((e) => selected.has(e.id)) && selected.size < data.meta.total ? (
+              <div className="flex flex-wrap items-center justify-center gap-2 border-b bg-blue-50/70 px-4 py-2 text-sm text-slate-700">
+                <span>
+                  All {data.items.length} on this page are selected ({selected.size} total).
+                </span>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline disabled:opacity-60"
+                  disabled={selectingAll}
+                  onClick={() => void selectAllMatching()}
+                >
+                  {selectingAll ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                  Select all {data.meta.total} matching employees
+                </button>
+              </div>
+            ) : null}
             <EmployeeTable
+              selection={selection}
               data={data.items}
               onEdit={(employee) => {
                 setEditing(employee);
@@ -210,6 +269,27 @@ function EmployeesPageInner() {
           <EmptyState title="No employees found" description="Adjust your filters or register the first employee." />
         )}
       </Card>
+      {selected.size > 0 ? (
+        <div className="sticky bottom-4 z-30 mx-auto flex w-fit max-w-full flex-wrap items-center gap-3 rounded-2xl border bg-slate-900 px-4 py-2.5 text-sm text-white shadow-xl">
+          <span className="font-semibold">{selected.size} selected</span>
+          <span className="h-4 w-px bg-white/20" />
+          <Button size="sm" className="bg-white text-slate-900 hover:bg-slate-100" onClick={() => setBulkOpen(true)}>
+            <FileText className="size-4" />
+            Generate reports
+          </Button>
+          <Button size="sm" variant="ghost" className="text-white hover:bg-white/10" onClick={() => setSelected(new Map())}>
+            <X className="size-4" />
+            Clear
+          </Button>
+        </div>
+      ) : null}
+      <BulkEmployeeReportDialog
+        open={bulkOpen}
+        onOpenChange={setBulkOpen}
+        employees={[...selected.values()]}
+        onRemove={(id) => updateSelected((m) => m.delete(id))}
+        onFinished={(sentIds) => updateSelected((m) => sentIds.forEach((id) => m.delete(id)))}
+      />
     </div>
   );
 }
