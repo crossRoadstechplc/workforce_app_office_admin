@@ -2,7 +2,7 @@
 
 import { useDeferredValue, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileText, Loader2, Search, X } from "lucide-react";
+import { FileText, ListChecks, Loader2, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { employeeApi } from "@/features/employees/employee-api";
 import { inviteApi, type InviteRecord } from "@/features/invites/invite-api";
@@ -121,6 +121,9 @@ function EmployeesPageInner() {
   });
 
   const data = query.data as { items: Employee[]; meta: { total: number; totalPages: number } } | undefined;
+  /** Every employee on this page is selected and the selection covers the whole filtered list. */
+  const allMatchingSelected =
+    !!data && data.meta.total > 0 && data.items.every((e) => selected.has(e.id)) && selected.size >= data.meta.total;
   const pendingInvites = (invitesQ.data?.items ?? []) as InviteRecord[];
 
   return (
@@ -220,6 +223,26 @@ function EmployeesPageInner() {
               setPage(1);
             }}
           />
+          {data && data.meta.total > 0 ? (
+            allMatchingSelected ? (
+              <Button type="button" variant="outline" className="shrink-0" onClick={() => setSelected(new Map())}>
+                <X className="size-4" />
+                Clear selection
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                className="shrink-0"
+                disabled={selectingAll}
+                title="Select every employee matching the current filters (all pages) to generate reports"
+                onClick={() => void selectAllMatching()}
+              >
+                {selectingAll ? <Loader2 className="size-4 animate-spin" /> : <ListChecks className="size-4" />}
+                Select all ({data.meta.total})
+              </Button>
+            )
+          ) : null}
         </FilterBar>
         {query.isLoading ? (
           <div className="space-y-2 p-4">

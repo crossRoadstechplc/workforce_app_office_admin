@@ -22,6 +22,7 @@ import { FilterBar } from "@/components/ui/filter-bar";
 import { Table, TableBody, TableEmpty, TableHead, TableRow, TableShell, Td, Th } from "@/components/ui/table-shell";
 import { Textarea } from "@/components/ui/textarea";
 import { operationsApi } from "@/features/operations/operations-api";
+import { ApiError } from "@/lib/api/api-client";
 import { groupCorrectionSubmissions, pendingCorrectionSubmissionCount } from "@/features/operations/group-correction-submissions";
 import { employeeName, formatDate, formatDateTime, formatDateRange, formatCheckoutDateTime, formatLateMinutes, formatLeaveDays, formatLeaveSession, minutesToHours } from "@/lib/utils/format";
 import type { LeaveRequest } from "@/types/operations";
@@ -80,7 +81,8 @@ function LeavePageInner() {
       const openId = searchParams.get("requestId");
       if (openId) setSelectedSubmissionId(openId);
     } else {
-      if (status) setLeaveStatus(status);
+      // Cancelled leave is hidden from admins, so ignore old links filtering by it.
+      if (status) setLeaveStatus(status === "CANCELLED" ? "" : status);
       const openId = searchParams.get("requestId");
       if (openId) setSelectedLeaveId(openId);
     }
@@ -143,9 +145,22 @@ function LeavePageInner() {
 
   const leaveDetail = useQuery({
     queryKey: ["leave", selectedLeaveId],
-    queryFn: () => operationsApi.leave(selectedLeaveId!),
+    queryFn: async () => {
+      try {
+        return await operationsApi.leave(selectedLeaveId!);
+      } catch (e) {
+        // The employee may cancel while the dialog is open; cancelled leave is hidden from admins (404).
+        if (isLeaveGone(e)) {
+          toast.info("This leave request was cancelled by the employee");
+          void qc.invalidateQueries({ queryKey: ["leave-requests"] });
+        }
+        throw e;
+      }
+    },
+    retry: (count, e) => !isLeaveGone(e) && count < 1,
     enabled: !!selectedLeaveId
   });
+  const leaveGone = isLeaveGone(leaveDetail.error);
 
   const approveLeave = useMutation({
     mutationFn: () => operationsApi.approveLeave(selectedLeaveId!, reason || undefined),
@@ -278,7 +293,6 @@ function LeavePageInner() {
               <option value="PENDING">Pending</option>
               <option value="APPROVED">Approved</option>
               <option value="REJECTED">Rejected</option>
-              <option value="CANCELLED">Cancelled</option>
             </Select>
           </div>
         ) : (
@@ -412,7 +426,7 @@ function LeavePageInner() {
         </TableShell>
       )}
 
-      <Dialog open={!!selectedLeaveId} onOpenChange={(v) => !v && setSelectedLeaveId(null)}>
+      <Dialog open={!!selectedLeaveId && !leaveGone} onOpenChange={(v) => !v && setSelectedLeaveId(null)}>
         <DialogContent className="max-w-2xl">
           <DialogTitle>Leave request</DialogTitle>
           <DialogDescription>
@@ -583,4 +597,8 @@ function Info({ l, v }: { l: string; v: string }) {
       <div className="mt-1 font-semibold">{v}</div>
     </div>
   );
+}
+
+function isLeaveGone(e: unknown) {
+  return e instanceof ApiError && e.status === 404;
 }
