@@ -333,7 +333,9 @@ button { cursor: pointer; }
   .attendance-print-report {
     display: block !important;
     box-sizing: border-box;
-    width: 100%;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
     color: #111;
     font-family: Calibri, "Segoe UI", Arial, Helvetica, sans-serif;
     font-size: 9pt;
@@ -388,10 +390,22 @@ button { cursor: pointer; }
   .attendance-print-report .att-print-table th,
   .attendance-print-report .att-print-table td {
     border: 0.45pt solid #999;
-    padding: 3.5pt 4pt;
+    padding: 3pt 3.5pt;
     vertical-align: top;
     font-size: 8.5pt;
-    word-wrap: break-word;
+    overflow-wrap: anywhere;
+  }
+
+  .attendance-print-report .att-print-table tr {
+    break-inside: avoid;
+  }
+
+  .attendance-print-report .att-print-table .col-name {
+    width: 15%;
+  }
+
+  .attendance-print-report .att-print-table .col-remarks {
+    width: 18%;
   }
 
   .attendance-print-report .att-print-table thead th {
@@ -404,7 +418,6 @@ button { cursor: pointer; }
   .attendance-print-report .att-print-table td.num {
     text-align: right;
     font-variant-numeric: tabular-nums;
-    white-space: nowrap;
   }
 
   .attendance-print-report .att-print-table .col-no {

@@ -17,6 +17,7 @@ import {
 } from "@/components/attendance/attendance-photo";
 import {
   AttendancePrintReport,
+  attendancePrintColumnOptions,
   attendancePrintOfficeNames,
   attendancePrintPeriod
 } from "@/components/attendance/attendance-print-report";
@@ -28,6 +29,7 @@ import { useAuth } from "@/features/auth/auth-provider";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -72,6 +74,10 @@ function AttendancePageInner() {
   const [selectedTimesheetId, setSelectedTimesheetId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [photoPreview, setPhotoPreview] = useState<AttendancePhotoPreview[] | null>(null);
+  const [printDialogOpen, setPrintDialogOpen] = useState(false);
+  // Columns unchecked in the print dialog, kept per table shape (day roster vs. period summary).
+  const [hiddenDayColumns, setHiddenDayColumns] = useState<Set<string>>(() => new Set());
+  const [hiddenPeriodColumns, setHiddenPeriodColumns] = useState<Set<string>>(() => new Set());
 
   const dayParams = useMemo(() => {
     const p = new URLSearchParams({ date });
@@ -157,6 +163,25 @@ function AttendancePageInner() {
     fallbackNames: user?.offices?.map((o) => o.name) ?? (officeLabel ? officeLabel.split(", ") : []),
     rowOffices: (mode === "day" ? dayItems : periodItems).map((row) => row.office)
   });
+  const printColumnOptions = attendancePrintColumnOptions(mode, showOfficeFilter);
+  const hiddenColumns = mode === "day" ? hiddenDayColumns : hiddenPeriodColumns;
+  const setHiddenColumns = mode === "day" ? setHiddenDayColumns : setHiddenPeriodColumns;
+  const selectedColumnCount = printColumnOptions.filter((c) => !hiddenColumns.has(c.key)).length;
+
+  const toggleColumn = (key: string, checked: boolean) => {
+    setHiddenColumns((prev) => {
+      const next = new Set(prev);
+      if (checked) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const confirmPrint = () => {
+    setPrintDialogOpen(false);
+    // Let the dialog unmount before the browser snapshots the page for printing.
+    window.setTimeout(() => window.print(), 150);
+  };
 
   return (
     <div className="min-w-0 space-y-6">
@@ -165,6 +190,7 @@ function AttendancePageInner() {
         period={printPeriod}
         officeNames={printOfficeNames}
         showOffice={showOfficeFilter}
+        hiddenColumns={hiddenColumns}
         dayRows={dayItems}
         periodRows={periodItems}
       />
@@ -178,7 +204,7 @@ function AttendancePageInner() {
             : "Full employee roster by day, month, or custom date range - exception counts and location evidence."
         }
         action={
-          <Button type="button" variant="outline" onClick={() => window.print()}>
+          <Button type="button" variant="outline" onClick={() => setPrintDialogOpen(true)}>
             <Printer className="size-4" />
             Print
           </Button>
@@ -497,7 +523,7 @@ function AttendancePageInner() {
           <Table>
             <TableHead>
               <tr>
-                {["Employee", ...(showOfficeFilter ? ["Office"] : []), "Working days", "Present", "Leave", "Holiday", "Late", "No check-in", "Employee checkout", "System checkout", ""].map((h) => (
+                {["Employee", ...(showOfficeFilter ? ["Office"] : []), "Working days", "Present (days)", "Leave (days)", "Holiday (days)", "Late (days)", "No check-in (days)", "Employee checkout (days)", "System checkout (days)", "Remarks", ""].map((h) => (
                   <Th key={h || "actions"}>{h}</Th>
                 ))}
               </tr>
@@ -510,14 +536,15 @@ function AttendancePageInner() {
                     <div className="text-xs text-slate-500">{row.employee.employeeCode}</div>
                   </Td>
                   {showOfficeFilter && <Td>{row.office?.name ?? ""}</Td>}
-                  <Td className="tabular-nums">{row.workingDays}</Td>
-                  <Td className="tabular-nums">{row.presentDays}</Td>
+                  <Td className="tabular-nums">{formatLeaveDays(row.workingDays)}</Td>
+                  <Td className="tabular-nums">{formatLeaveDays(row.presentDays)}</Td>
                   <Td className="tabular-nums">{formatLeaveDays(row.leaveDays)}</Td>
-                  <Td className="tabular-nums">{row.holidayDays ?? 0}</Td>
+                  <Td className="tabular-nums">{formatLeaveDays(row.holidayDays ?? 0)}</Td>
                   <Td className="tabular-nums">{row.lateDays}</Td>
-                  <Td className="font-semibold tabular-nums text-amber-700">{row.missingCheckInDays}</Td>
+                  <Td className="font-semibold tabular-nums text-amber-700">{formatLeaveDays(row.missingCheckInDays)}</Td>
                   <Td className="tabular-nums">{row.employeeCheckoutDays}</Td>
                   <Td className="tabular-nums">{row.systemCheckoutDays}</Td>
+                  <Td className="max-w-56 text-xs text-slate-600">{row.remarks ?? ""}</Td>
                   <Td>
                     <Button size="sm" variant="ghost" onClick={() => router.push(`/employees/${row.employee.id}`)}>
                       Open
@@ -525,7 +552,7 @@ function AttendancePageInner() {
                   </Td>
                 </TableRow>
               ))}
-              {!periodItems.length && <TableEmpty colSpan={showOfficeFilter ? 12 : 11}>No employees match this filter.</TableEmpty>}
+              {!periodItems.length && <TableEmpty colSpan={showOfficeFilter ? 13 : 12}>No employees match this filter.</TableEmpty>}
             </TableBody>
           </Table>
         </TableShell>
@@ -584,6 +611,58 @@ function AttendancePageInner() {
               </div>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={printDialogOpen} onOpenChange={setPrintDialogOpen}>
+        <DialogContent className="max-w-md">
+          <DialogTitle>Print attendance</DialogTitle>
+          <DialogDescription>
+            Choose the columns to include ({printPeriod}). No. is always printed.
+          </DialogDescription>
+          <div className="mt-4 flex items-center justify-between text-sm">
+            <span className="text-slate-500">
+              {selectedColumnCount} of {printColumnOptions.length} selected
+            </span>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                className="font-medium text-blue-600 hover:underline"
+                onClick={() => setHiddenColumns(new Set())}
+              >
+                Select all
+              </button>
+              <button
+                type="button"
+                className="font-medium text-slate-600 hover:underline"
+                onClick={() => setHiddenColumns(new Set(printColumnOptions.map((c) => c.key)))}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {printColumnOptions.map((col) => (
+              <label
+                key={col.key}
+                className="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm hover:bg-slate-50"
+              >
+                <Checkbox
+                  checked={!hiddenColumns.has(col.key)}
+                  onChange={(e) => toggleColumn(col.key, e.target.checked)}
+                />
+                {col.label}
+              </label>
+            ))}
+          </div>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setPrintDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="button" onClick={confirmPrint} disabled={selectedColumnCount === 0}>
+              <Printer className="size-4" />
+              Print
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
       <AttendancePhotoLightbox photos={photoPreview} onClose={() => setPhotoPreview(null)} />

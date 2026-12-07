@@ -221,6 +221,10 @@ export type AttendanceMonthSummaryRow = {
   missingCheckOutDays: number;
   employeeCheckoutDays: number;
   systemCheckoutDays: number;
+  /** YYYY-MM-DD; days before it are not counted. */
+  employmentStartDate?: string;
+  /** e.g. "Started Nov 03, 2026; days before not counted". */
+  remarks?: string | null;
 };
 
 export type AttendanceMonthSummary = {
