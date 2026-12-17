@@ -1,386 +1,455 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import {
-  ArrowUpRight,
-  CheckCircle2,
-  CircleDashed,
-  ExternalLink,
-  Loader2,
-  Users,
-  FolderKanban,
-  AlertTriangle,
-  Flame
-} from "lucide-react";
-import { apiFetch } from "@/lib/api/api-client";
+import { useDeferredValue, useMemo, useState } from "react";
+import Link from "next/link";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { formatDistanceToNow } from "date-fns";
+import { ChevronDown, Download, Eye, History, Search } from "lucide-react";
+import { toast } from "sonner";
+import { TenantOpsGate } from "@/components/auth/role-gates";
 import { PageHeader } from "@/components/layout/page-header";
-import { MetricCard } from "@/components/dashboard/metric-card";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Card } from "@/components/ui/card";
+import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from "@/components/ui/dropdown-menu";
 import { ErrorState } from "@/components/ui/error-state";
+import { FilterBar } from "@/components/ui/filter-bar";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Table, TableBody, TableEmpty, TableHead, TableRow, TableShell, Td, Th } from "@/components/ui/table-shell";
+import { TablePagination } from "@/components/ui/table-pagination";
+import { OfficeFilter } from "@/components/ops/office-filter";
+import { PeriodFilter } from "@/components/weekly-tasks/period-filter";
+import { MEETING_LABEL, MeetingCounts } from "@/components/weekly-tasks/meeting-review";
+import { CompletionBar } from "@/components/weekly-tasks/task-badges";
+import { TaskLogDialog } from "@/components/weekly-tasks/task-log-dialog";
 import { useAuth } from "@/features/auth/auth-provider";
+import { tenantContextApi } from "@/features/context/tenant-context-api";
+import { defaultPeriod, periodLabel, periodRange, STATUS_LABEL, type Period } from "@/features/weekly-tasks/period";
+import { weeklyTaskApi } from "@/features/weekly-tasks/weekly-task-api";
 import { cn } from "@/lib/utils/cn";
+import type {
+  EmployeeRoleFilter,
+  MeetingFilter,
+  WeeklyMeetingStatus,
+  WeeklyTaskEmployeeRow,
+  WeeklyTaskStatus
+} from "@/types/weekly-tasks";
 
-type TaskSummary = {
-  enabled: false;
-} | {
-  enabled: true;
-  workspaceId: string;
-  name: string;
-  enabledAt: string;
-  revision: number;
-  counts: {
-    staff: number;
-    projects: number;
-    orgTeams: number;
-    upcomingSchedule: number;
-    tasks: {
-      toDo: number;
-      inProgress: number;
-      done: number;
-      open: number;
-      highPriorityOpen: number;
-      overdue: number;
-    };
-  };
-  roles: Record<string, number>;
-  staffPreview: Array<{
-    id: string;
-    displayName: string;
-    jobTitle: string;
-    permissionRole: string;
-  }>;
-  overdue: Array<{
-    id: string;
-    title: string;
-    due: string;
-    priority: string;
-    status: string;
-    project: string;
-    owners: string[];
-  }>;
-  recentTasks: Array<{
-    id: string;
-    title: string;
-    status: string;
-    priority: string;
-    due: string;
-    project: string;
-    updatedAt: string;
-    owners: string[];
-  }>;
-  recommendations: string[];
-};
-
-type ExchangeResponse = {
-  exchangeToken?: string;
-  expiresAt?: string;
-  data?: { exchangeToken?: string; expiresAt?: string };
-};
-
-const ROLE_LABEL: Record<string, string> = {
-  SUPER_ADMIN: "Super Admin",
-  ADMIN: "Admin",
-  LEAD: "Lead",
-  SENIOR_STAFF: "Senior Staff",
-  JUNIOR_STAFF: "Junior Staff"
-};
-
-const STATUS_LABEL: Record<string, string> = {
-  TO_DO: "To Do",
-  IN_PROGRESS: "In Progress",
-  DONE: "Done"
-};
-
-function unwrapSummary(raw: TaskSummary | { data: TaskSummary }): TaskSummary {
-  if ("data" in raw && raw.data && typeof raw.data === "object" && "enabled" in raw.data) {
-    return raw.data;
-  }
-  return raw as TaskSummary;
+export default function TaskOperationsPage() {
+  return (
+    <TenantOpsGate>
+      <TaskOperationsInner />
+    </TenantOpsGate>
+  );
 }
 
-export default function TaskOperationsOverviewPage() {
-  const { user } = useAuth();
-  const [summary, setSummary] = useState<TaskSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [opening, setOpening] = useState(false);
-  const [openError, setOpenError] = useState<string | null>(null);
+const ROLE_TABS: Array<{ value: EmployeeRoleFilter; label: string }> = [
+  { value: "all", label: "All employees" },
+  { value: "supervisors", label: "Supervisors only" }
+];
 
-  const trackerBase = process.env.NEXT_PUBLIC_TASK_TRACKER_URL?.replace(/\/$/, "") ?? "";
+function Kpi({ label, value, helper, tone = "default" }: { label: string; value: string | number; helper?: string; tone?: "default" | "success" | "warning" | "danger" }) {
+  const toneCls = {
+    default: "text-slate-950",
+    success: "text-emerald-700",
+    warning: "text-amber-700",
+    danger: "text-red-700"
+  }[tone];
+  return (
+    <Card className="min-w-0 p-4">
+      <div className="truncate text-xs font-medium uppercase tracking-wide text-slate-500">{label}</div>
+      <div className={cn("mt-1.5 text-2xl font-bold tabular-nums", toneCls)}>{value}</div>
+      {helper && <div className="mt-1 truncate text-xs text-slate-500">{helper}</div>}
+    </Card>
+  );
+}
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const raw = await apiFetch<TaskSummary | { data: TaskSummary }>("/admin/task-tracker/summary");
-      setSummary(unwrapSummary(raw));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not load Task Operations overview.");
-      setSummary(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+function TaskOperationsInner() {
+  const { isOfficeAdmin } = useAuth();
+  const showOfficeFilter = !isOfficeAdmin;
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  const [period, setPeriod] = useState<Period>(() => defaultPeriod());
+  const [officeId, setOfficeId] = useState("");
+  const [departmentId, setDepartmentId] = useState("");
+  const [status, setStatus] = useState<WeeklyTaskStatus | "">("");
+  const [role, setRole] = useState<EmployeeRoleFilter>("all");
+  const [meeting, setMeeting] = useState<MeetingFilter | "">("");
+  const [searchInput, setSearchInput] = useState("");
+  const search = useDeferredValue(searchInput.trim());
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [logFor, setLogFor] = useState<{ id: string; name: string; code?: string } | null>(null);
+  const [exporting, setExporting] = useState(false);
 
-  async function openInNewTab() {
-    setOpenError(null);
-    if (!trackerBase) {
-      setOpenError("NEXT_PUBLIC_TASK_TRACKER_URL is not configured on the portal.");
-      return;
-    }
-    setOpening(true);
-    try {
-      const raw = await apiFetch<ExchangeResponse>("/task-tracker/session/exchange", {
-        method: "POST",
-        body: "{}"
-      });
-      const token = raw.exchangeToken ?? raw.data?.exchangeToken;
-      if (!token) throw new Error("No exchange token returned.");
-      const url = `${trackerBase}/auth/handoff?token=${encodeURIComponent(token)}`;
-      const win = window.open(url, "_blank", "noopener,noreferrer");
-      if (!win) {
-        setOpenError("Pop-up blocked. Allow pop-ups for this site, then try Continue again.");
-      }
-    } catch (e) {
-      setOpenError(e instanceof Error ? e.message : "Could not open Task Operations.");
-    } finally {
-      setOpening(false);
-    }
-  }
+  const { from, to } = periodRange(period);
+  const validRange = from <= to;
+  const scope = useMemo(() => ({ from, to, officeId, departmentId }), [from, to, officeId, departmentId]);
 
-  if (loading) {
-    return (
-      <div className="space-y-6">
-        <PageHeader title="Task Operations" description="Loading board overview…" />
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-28 rounded-xl" />
-          ))}
-        </div>
-        <Skeleton className="h-64 rounded-xl" />
-      </div>
-    );
-  }
+  const resetPage = <T,>(fn: (v: T) => void) => (v: T) => {
+    fn(v);
+    setPage(1);
+  };
 
-  if (error) {
-    return <ErrorState message={error} onRetry={() => void refresh()} />;
-  }
+  const ctx = useQuery({ queryKey: ["tenant-context"], queryFn: tenantContextApi.get });
+  const departments = ctx.data?.departments ?? [];
 
-  if (!summary?.enabled) {
-    return <ErrorState message="Could not open Task Operations for this organization." onRetry={() => void refresh()} />;
-  }
-
-  const { counts, roles, staffPreview, overdue, recentTasks, recommendations } = summary;
-  const enabledLabel = new Date(summary.enabledAt).toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric"
+  const overview = useQuery({
+    queryKey: ["weekly-tasks-overview", scope],
+    queryFn: () => weeklyTaskApi.overview(scope),
+    enabled: validRange,
+    placeholderData: keepPreviousData
   });
 
+  const listInput = { ...scope, search, status, role, meeting, page, pageSize };
+  const employees = useQuery({
+    queryKey: ["weekly-tasks-employees", listInput],
+    queryFn: () => weeklyTaskApi.employees(listInput),
+    enabled: validRange,
+    placeholderData: keepPreviousData
+  });
+
+  async function exportCsv(level: "employees" | "tasks") {
+    setExporting(true);
+    try {
+      await weeklyTaskApi.exportCsv({ ...scope, search, status, role, meeting }, level);
+    } catch (e) {
+      toast.error((e as Error).message || "Export failed");
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const o = overview.data;
+  const totals = o?.totals;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      <div className="space-y-5 print:hidden">
       <PageHeader
         title="Task Operations"
-        description={`Overview for ${user?.organization?.name ?? "your company"}. Stay in Workforce to review, then continue into the board in a new tab.`}
         action={
-          <Button onClick={() => void openInNewTab()} disabled={opening || !trackerBase}>
-            {opening ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
-            {opening ? "Opening…" : "Continue to Task Operations"}
-          </Button>
+          <Dropdown>
+            <DropdownTrigger asChild>
+              <Button variant="outline" disabled={exporting || !validRange}>
+                <Download className="size-4" />
+                Export CSV
+                <ChevronDown className="size-4 text-slate-400" />
+              </Button>
+            </DropdownTrigger>
+            <DropdownContent align="end">
+              <DropdownItem onSelect={() => exportCsv("employees")}>Employee summary</DropdownItem>
+              <DropdownItem onSelect={() => exportCsv("tasks")}>All task rows</DropdownItem>
+            </DropdownContent>
+          </Dropdown>
         }
       />
 
-      <div className="rounded-xl border border-slate-200 bg-gradient-to-br from-slate-50 via-white to-blue-50/40 px-5 py-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Workspace</p>
-            <p className="mt-1 text-base font-semibold text-slate-950">{summary.name}</p>
-            <p className="mt-1 text-xs text-slate-500">
-              Available since {enabledLabel} · {counts.staff} people · revision {summary.revision}
-            </p>
-          </div>
-          <p className="max-w-md text-sm leading-6 text-slate-600">
-            Workforce stays open. Continue opens the full board in another browser tab with your
-            current session - no second password.
-          </p>
-        </div>
-        {openError ? <p className="mt-3 text-sm text-red-600">{openError}</p> : null}
-        {!trackerBase ? (
-          <p className="mt-3 text-sm text-amber-700">
-            Set <code className="rounded bg-amber-50 px-1">NEXT_PUBLIC_TASK_TRACKER_URL</code> on the
-            portal to enable Continue.
-          </p>
-        ) : null}
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard
-          label="Open tasks"
-          value={counts.tasks.open}
-          helper={`${counts.tasks.toDo} to do · ${counts.tasks.inProgress} in progress`}
-          icon={CircleDashed}
-          tone="blue"
-        />
-        <MetricCard
-          label="Done"
-          value={counts.tasks.done}
-          helper="Completed and still on the board"
-          icon={CheckCircle2}
-          tone="green"
-        />
-        <MetricCard
-          label="People"
-          value={counts.staff}
-          helper={`${counts.projects} projects · ${counts.orgTeams} teams`}
-          icon={Users}
-          tone="amber"
-        />
-        <MetricCard
-          label="Attention"
-          value={counts.tasks.overdue + counts.tasks.highPriorityOpen}
-          helper={`${counts.tasks.overdue} overdue · ${counts.tasks.highPriorityOpen} high priority`}
-          icon={AlertTriangle}
-          tone="red"
-        />
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-5">
-        <Card className="lg:col-span-2">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">Recommended next steps</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {recommendations.map((item) => (
-              <div
-                key={item}
-                className="flex gap-3 rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2.5"
-              >
-                <ArrowUpRight className="mt-0.5 size-4 shrink-0 text-blue-600" />
-                <p className="text-sm leading-6 text-slate-700">{item}</p>
-              </div>
+      <FilterBar>
+        <PeriodFilter value={period} onChange={resetPage(setPeriod)} className="sm:col-span-2 xl:min-w-[25rem]" />
+        <OfficeFilter value={officeId} onChange={resetPage(setOfficeId)} visible={showOfficeFilter} />
+        <div className="w-full min-w-0 space-y-1.5 xl:w-48">
+          <Label>Department</Label>
+          <Select value={departmentId} onChange={(e) => resetPage(setDepartmentId)(e.target.value)}>
+            <option value="">All departments</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
             ))}
-            <Button className="mt-2 w-full" onClick={() => void openInNewTab()} disabled={opening || !trackerBase}>
-              {opening ? "Preparing session…" : "Continue - open board in new tab"}
-            </Button>
-          </CardContent>
-        </Card>
+          </Select>
+        </div>
+        <div className="w-full min-w-0 space-y-1.5 xl:w-40">
+          <Label>Task status</Label>
+          <Select value={status} onChange={(e) => resetPage(setStatus)(e.target.value as WeeklyTaskStatus | "")}>
+            <option value="">Any status</option>
+            {(Object.keys(STATUS_LABEL) as WeeklyTaskStatus[]).map((s) => (
+              <option key={s} value={s}>
+                Has {STATUS_LABEL[s].toLowerCase()}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="w-full min-w-0 space-y-1.5 xl:w-40">
+          <Label>Meeting</Label>
+          <Select value={meeting} onChange={(e) => resetPage(setMeeting)(e.target.value as MeetingFilter | "")}>
+            <option value="">Any</option>
+            {(Object.keys(MEETING_LABEL) as WeeklyMeetingStatus[]).map((m) => (
+              <option key={m} value={m}>
+                {MEETING_LABEL[m]}
+              </option>
+            ))}
+            <option value="PENDING">Not reviewed</option>
+          </Select>
+        </div>
+        <div className="w-full min-w-0 space-y-1.5 xl:min-w-[14rem] xl:flex-1">
+          <Label>Search</Label>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+            <Input
+              className="pl-9"
+              placeholder="Name, code or job title"
+              value={searchInput}
+              onChange={(e) => {
+                setSearchInput(e.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
+        </div>
+      </FilterBar>
 
-        <Card className="lg:col-span-3">
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <FolderKanban className="size-4 text-slate-500" />
-              Who is on the board
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex flex-wrap gap-2">
-              {Object.entries(roles).map(([role, count]) =>
-                count > 0 ? (
-                  <span
-                    key={role}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700"
-                  >
-                    {ROLE_LABEL[role] ?? role}
-                    <span className="tabular-nums text-slate-500">{count}</span>
-                  </span>
-                ) : null
-              )}
-            </div>
-            <ul className="divide-y divide-slate-100 rounded-lg border border-slate-100">
-              {staffPreview.map((person) => (
-                <li key={person.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-slate-900">{person.displayName}</p>
-                    <p className="truncate text-xs text-slate-500">
-                      {person.jobTitle || "No job title"} · {ROLE_LABEL[person.permissionRole] ?? person.permissionRole}
-                    </p>
-                  </div>
-                </li>
-              ))}
-              {staffPreview.length === 0 ? (
-                <li className="px-3 py-4 text-sm text-slate-500">No staff members yet.</li>
-              ) : null}
-            </ul>
-          </CardContent>
-        </Card>
+      {/* KPIs */}
+      {overview.isError ? (
+        <ErrorState message={(overview.error as Error).message} onRetry={() => overview.refetch()} />
+      ) : !o || !totals ? (
+        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+          {Array.from({ length: 4 }, (_, i) => (
+            <Skeleton key={i} className="h-24" />
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+          <Kpi
+            label="Tasks"
+            value={totals.total}
+            helper={`${totals.byStatus.DONE} done · sub-tasks ${totals.subtasks.done}/${totals.subtasks.total}`}
+          />
+          <Kpi label="Completion" value={`${totals.completionRate}%`} helper="Done ÷ all tasks" tone="success" />
+          <Kpi label="Blocked" value={totals.byStatus.BLOCKED} helper="Need attention" tone={totals.byStatus.BLOCKED ? "danger" : "default"} />
+          <Kpi
+            label="Meetings reviewed"
+            value={o.meetings.DONE + o.meetings.PARTIAL + o.meetings.NOT_DONE}
+            helper={`${o.meetings.DONE} done · ${o.meetings.PARTIAL} partial · ${o.meetings.NOT_DONE} not done`}
+            tone={o.meetings.NOT_DONE ? "warning" : "default"}
+          />
+        </div>
+      )}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Flame className="size-4 text-amber-600" />
-              Needs attention
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {overdue.length === 0 ? (
-              <p className="text-sm text-slate-500">No overdue open tasks detected from dated due fields.</p>
-            ) : (
-              <ul className="space-y-2">
-                {overdue.map((task) => (
-                  <li
-                    key={task.id}
-                    className="rounded-lg border border-red-100 bg-red-50/40 px-3 py-2.5"
-                  >
-                    <p className="text-sm font-medium text-slate-900">{task.title}</p>
-                    <p className="mt-1 text-xs text-slate-600">
-                      {task.project} · due {task.due}
-                      {task.owners.length ? ` · ${task.owners.join(", ")}` : ""}
-                    </p>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div role="tablist" aria-label="Employees" className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+            {ROLE_TABS.map((t) => (
+              <button
+                key={t.value}
+                type="button"
+                role="tab"
+                aria-selected={role === t.value}
+                onClick={() => resetPage(setRole)(t.value)}
+                className={cn(
+                  "rounded-md px-3 py-1.5 text-xs font-semibold transition",
+                  role === t.value ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"
+                )}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-xs font-medium text-slate-600">{periodLabel(period)}</p>
+        </div>
 
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">Recently updated</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {recentTasks.length === 0 ? (
-              <p className="text-sm text-slate-500">No tasks yet - continue to the board to create the first ones.</p>
-            ) : (
-              <ul className="space-y-2">
-                {recentTasks.map((task) => (
-                  <li
-                    key={task.id}
-                    className="flex items-start justify-between gap-3 rounded-lg border border-slate-100 px-3 py-2.5"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-slate-900">{task.title}</p>
-                      <p className="mt-1 truncate text-xs text-slate-500">
-                        {task.project}
-                        {task.owners.length ? ` · ${task.owners.join(", ")}` : ""}
-                      </p>
-                    </div>
-                    <span
-                      className={cn(
-                        "shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium",
-                        task.status === "DONE"
-                          ? "bg-emerald-50 text-emerald-800"
-                          : task.status === "IN_PROGRESS"
-                            ? "bg-blue-50 text-blue-800"
-                            : "bg-slate-100 text-slate-700"
-                      )}
-                    >
-                      {STATUS_LABEL[task.status] ?? task.status}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
+        {employees.isError ? (
+          <ErrorState message={(employees.error as Error).message} onRetry={() => employees.refetch()} />
+        ) : (
+          <EmployeeTable
+            rows={employees.data?.items}
+            loading={employees.isLoading}
+            showOffice={showOfficeFilter}
+            from={from}
+            to={to}
+            onLog={(row) => setLogFor({ id: row.employee.id, name: row.employee.fullName, code: row.employee.employeeCode })}
+            footer={
+              employees.data && (
+                <TablePagination
+                  page={page}
+                  pageSize={pageSize}
+                  total={employees.data.meta.total}
+                  onPageChange={setPage}
+                  onPageSizeChange={(size) => {
+                    setPageSize(size);
+                    setPage(1);
+                  }}
+                  pageSizeOptions={[10, 25, 50, 100]}
+                  noun="employees"
+                />
+              )
+            }
+          />
+        )}
       </div>
+
+      <TaskLogDialog employee={logFor} period={period} onOpenChange={(open) => !open && setLogFor(null)} />
     </div>
+  );
+}
+
+function detailHref(employeeId: string, from: string, to: string) {
+  return `/task-operations/${employeeId}?from=${from}&to=${to}`;
+}
+
+function EmployeeTable({
+  rows,
+  loading,
+  showOffice,
+  from,
+  to,
+  onLog,
+  footer
+}: {
+  rows?: WeeklyTaskEmployeeRow[];
+  loading: boolean;
+  showOffice: boolean;
+  from: string;
+  to: string;
+  onLog: (row: WeeklyTaskEmployeeRow) => void;
+  footer?: React.ReactNode;
+}) {
+  const colCount = showOffice ? 11 : 10;
+
+  const actions = (row: WeeklyTaskEmployeeRow) => (
+    <div className="flex items-center justify-end gap-1">
+      <Button asChild size="sm" variant="ghost" className="h-8 px-2" title="Open weekly sheets">
+        <Link href={detailHref(row.employee.id, from, to)} aria-label={`Open ${row.employee.fullName}`}>
+          <Eye className="size-4" />
+        </Link>
+      </Button>
+      <Button size="sm" variant="ghost" className="h-8 px-2" title="Activity log" aria-label={`Activity log for ${row.employee.fullName}`} onClick={() => onLog(row)}>
+        <History className="size-4" />
+      </Button>
+    </div>
+  );
+
+  return (
+    <>
+      {/* Desktop table */}
+      <TableShell className="hidden md:block" footer={footer}>
+        <Table>
+          <TableHead>
+            <tr>
+              <Th>Employee</Th>
+              {showOffice && <Th>Office</Th>}
+              <Th>Department</Th>
+              <Th className="text-right">Tasks</Th>
+              <Th className="text-right">Done</Th>
+              <Th className="text-right">In progress</Th>
+              <Th className="text-right">Blocked</Th>
+              <Th>Completion</Th>
+              <Th>Meeting</Th>
+              <Th>Last activity</Th>
+              <Th className="text-right">
+                <span className="sr-only">Actions</span>
+              </Th>
+            </tr>
+          </TableHead>
+          <TableBody>
+            {loading ? (
+              Array.from({ length: 6 }, (_, i) => (
+                <tr key={i}>
+                  <td colSpan={colCount} className="px-4 py-3">
+                    <Skeleton className="h-6" />
+                  </td>
+                </tr>
+              ))
+            ) : !rows?.length ? (
+              <TableEmpty colSpan={colCount}>No employees match these filters.</TableEmpty>
+            ) : (
+              rows.map((row) => {
+                const s = row.stats;
+                const none = s.total === 0;
+                return (
+                  <TableRow key={row.employee.id} className={cn(none && "bg-amber-50/30")}>
+                    <Td>
+                      <Link href={detailHref(row.employee.id, from, to)} className="group block min-w-0">
+                        <div className="truncate font-medium text-slate-900 group-hover:text-blue-700">{row.employee.fullName}</div>
+                        <div className="truncate text-xs text-slate-500">
+                          {row.employee.employeeCode}
+                          {row.employee.jobTitle ? ` · ${row.employee.jobTitle}` : ""}
+                        </div>
+                      </Link>
+                    </Td>
+                    {showOffice && <Td className="whitespace-nowrap text-slate-600">{row.employee.office?.name ?? "—"}</Td>}
+                    <Td className="whitespace-nowrap text-slate-600">{row.employee.department?.name ?? "—"}</Td>
+                    <Td className="text-right font-semibold tabular-nums">
+                      {none ? <span className="text-xs font-medium text-amber-700">None</span> : s.total}
+                    </Td>
+                    <Td className="text-right tabular-nums text-slate-700">{s.byStatus.DONE}</Td>
+                    <Td className="text-right tabular-nums text-slate-700">{s.byStatus.IN_PROGRESS}</Td>
+                    <Td className={cn("text-right tabular-nums", s.byStatus.BLOCKED ? "font-semibold text-red-700" : "text-slate-700")}>
+                      {s.byStatus.BLOCKED}
+                    </Td>
+                    <Td>
+                      <CompletionBar value={s.completionRate} />
+                    </Td>
+                    <Td>
+                      <MeetingCounts meeting={row.meeting} />
+                    </Td>
+                    <Td className="whitespace-nowrap text-xs text-slate-500">
+                      {row.lastActivityAt ? formatDistanceToNow(new Date(row.lastActivityAt), { addSuffix: true }) : "—"}
+                    </Td>
+                    <Td className="py-2">{actions(row)}</Td>
+                  </TableRow>
+                );
+              })
+            )}
+          </TableBody>
+        </Table>
+      </TableShell>
+
+      {/* Mobile cards */}
+      <div className="space-y-2 md:hidden">
+        {loading ? (
+          Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-28" />)
+        ) : !rows?.length ? (
+          <Card className="p-8 text-center text-sm text-slate-500">No employees match these filters.</Card>
+        ) : (
+          rows.map((row) => {
+            const s = row.stats;
+            return (
+              <Card key={row.employee.id} className="p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <Link href={detailHref(row.employee.id, from, to)} className="min-w-0">
+                    <div className="truncate font-medium text-slate-900">{row.employee.fullName}</div>
+                    <div className="truncate text-xs text-slate-500">
+                      {row.employee.employeeCode}
+                      {showOffice && row.employee.office ? ` · ${row.employee.office.name}` : ""}
+                      {row.employee.department ? ` · ${row.employee.department.name}` : ""}
+                    </div>
+                  </Link>
+                  {actions(row)}
+                </div>
+                <div className="mt-2 flex items-center gap-2 text-xs text-slate-500">
+                  Meeting <MeetingCounts meeting={row.meeting} />
+                </div>
+                {s.total === 0 ? (
+                  <p className="mt-3 text-xs font-medium text-amber-700">No tasks this week</p>
+                ) : (
+                  <>
+                    <div className="mt-3 grid grid-cols-4 gap-2 text-center text-xs">
+                      {[
+                        ["Tasks", s.total],
+                        ["Done", s.byStatus.DONE],
+                        ["In progress", s.byStatus.IN_PROGRESS],
+                        ["Blocked", s.byStatus.BLOCKED]
+                      ].map(([label, value]) => (
+                        <div key={label} className="rounded-lg bg-slate-50 py-1.5">
+                          <div className="font-semibold tabular-nums text-slate-900">{value}</div>
+                          <div className="text-slate-500">{label}</div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="mt-3">
+                      <CompletionBar value={s.completionRate} />
+                    </div>
+                  </>
+                )}
+              </Card>
+            );
+          })
+        )}
+        {footer && <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">{footer}</div>}
+      </div>
+    </>
   );
 }
